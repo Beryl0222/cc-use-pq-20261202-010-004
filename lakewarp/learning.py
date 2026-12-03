@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .artifacts import checksum, encode, file_json, write_json
 from .calibration import Calibration
+from .calibration_segments import CalibrationSegments
 from .contracts import Settings, Transect, exact_keys, integer, real, require
 from .template import Example, FitOptions, Iteration, fit_template
 
@@ -17,10 +18,12 @@ class Training:
     calibration: Calibration
     settings: Settings
     options: FitOptions
+    segments: CalibrationSegments | None = None
 
     @classmethod
     def from_json(cls, raw: object) -> Training:
-        data = exact_keys(raw, {"anchor", "samples", "calibration"}, {"settings", "options"})
+        data = exact_keys(raw, {"anchor", "samples", "calibration"},
+                          {"settings", "options", "segments"})
         anchor = Transect.from_json(data["anchor"])
         calibration = Calibration.from_json(data["calibration"])
         source = data["samples"]
@@ -31,14 +34,19 @@ class Training:
             samples.append(Example(Transect.from_json(item["scan"]),
                                    item.get("weight", 1), item.get("shift", 0)))
         samples.sort(key=lambda sample: sample.scan.station)
+        segments = (CalibrationSegments.from_json(data["segments"])
+                    if "segments" in data else None)
         return cls(anchor, tuple(samples), calibration, Settings.from_json(data.get("settings", {})),
-                   FitOptions.from_json(data.get("options", {})))
+                   FitOptions.from_json(data.get("options", {})), segments)
 
     def document(self) -> dict:
-        return {"anchor": self.anchor.to_json(), "calibration": self.calibration.to_json(),
-                "settings": asdict(self.settings), "options": asdict(self.options),
-                "samples": [{"scan": item.scan.to_json(), "shift": item.shift, "weight": item.weight}
-                            for item in self.samples]}
+        record = {"anchor": self.anchor.to_json(), "calibration": self.calibration.to_json(),
+                  "settings": asdict(self.settings), "options": asdict(self.options),
+                  "samples": [{"scan": item.scan.to_json(), "shift": item.shift, "weight": item.weight}
+                              for item in self.samples]}
+        if self.segments is not None:
+            record["segments"] = self.segments.to_json()
+        return record
 
     def fingerprint(self) -> str:
         return checksum(encode(self.document()))
@@ -130,7 +138,8 @@ def train(contract: Training, current: TrainingState | None = None) -> TrainingS
     history = current.rounds if current else ()
     require(len(history) < 1000, "已达拟合轮次上限")
     fitted = fit_template(contract.anchor, contract.samples, contract.calibration, contract.settings,
-                          contract.options, None if current is None else current.profile)
+                          contract.options, None if current is None else current.profile,
+                          contract.segments)
     if current:
         require(current.examples == fitted.examples and current.excluded == fitted.excluded, "续跑样本集合改变")
     fingerprint = checksum(encode(fitted.profile.to_json()))

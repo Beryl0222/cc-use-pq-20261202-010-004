@@ -9,6 +9,7 @@ import numpy as np
 
 from .alignment import prepared_align
 from .calibration import Calibration, Prepared, prepare
+from .calibration_segments import CalibrationSegments
 from .contracts import Settings, Transect, WorkspaceLimit, exact_keys, immutable, integer, real, require
 
 
@@ -81,14 +82,21 @@ def _profile(template: Transect, features: np.ndarray) -> Transect:
 
 class FitContext:
     def __init__(self, anchor: Transect, examples: tuple[Example, ...], calibration: Calibration,
-                 settings: Settings, learning: FitOptions) -> None:
+                 settings: Settings, learning: FitOptions,
+                 segments: CalibrationSegments | None = None) -> None:
         self.anchor = anchor
-        self.settings = replace(settings, posterior=False, gradient=False, viterbi=False)
+        # 保留后验以取得逐路径的标定支持比例；模板拟合本身不需要 viterbi。
+        self.settings = replace(settings, posterior=True, gradient=False, viterbi=False)
         self.learning = learning
         self.calibration = calibration
+        self.segments = segments
         indices = np.array([calibration.channels.index(ch) for ch in anchor.channels])
         self.scales = calibration.scale[indices]
         self.movable = anchor.valid & (calibration.weight[indices] > 0)
+        # 仅由单一仪器独占、且没有跨仪器标定支持的低可靠范围不能更新共享模板，
+        # 否则会把未确认的仪器偏差误当成冰缘结构。
+        if segments is not None:
+            self.movable &= self._cross_instrument_support(anchor, examples, segments, indices)
         radius = learning.max_change * self.scales
         self.low = np.maximum(-1e6, anchor.features - radius)
         self.high = np.minimum(1e6, anchor.features + radius)
@@ -105,7 +113,7 @@ class FitContext:
         self.excluded: dict[str, str] = {}
         original = prepare(anchor, calibration)
         for example, sample in right:
-            run = prepared_align(original, sample, replace(self.settings, shift=example.shift))
+            run = prepared_align(original, sample, replace(self.settings, shift=example.shift), segments)
             if run.status == "aligned":
                 kept.append((example, sample))
             else:
@@ -114,6 +122,26 @@ class FitContext:
         require(not learning.strict or not self.excluded, "严格拟合不接受无法对齐的样本")
         self.examples = tuple(kept)
         self.weight = fsum(entry.weight for entry, _ in kept)
+
+    def _cross_instrument_support(self, anchor: Transect, examples: tuple[Example, ...],
+                                  segments: CalibrationSegments, indices: np.ndarray) -> np.ndarray:
+        """逐波段判断是否存在跨仪器（或带共现支持的同仪器）证据。"""
+        allowed = np.ones((anchor.count, len(anchor.channels)), dtype=bool)
+        for column, mapped in enumerate(indices):
+            anchor_instrument = anchor.instrument
+            column_allowed = False
+            for example in examples:
+                sample_instrument = example.scan.instrument
+                model = segments.model_for(anchor_instrument, sample_instrument)
+                if model is None:
+                    continue
+                backed = model.backed()
+                # 跨仪器配对天然提供独立证据；同仪器配对要求该波段有共现支持。
+                if anchor_instrument != sample_instrument or backed[mapped, mapped]:
+                    column_allowed = True
+                    break
+            allowed[:, column] = column_allowed
+        return allowed
 
     def _regularization(self, delta: np.ndarray, derivative: bool) -> Objective:
         learning = self.learning
@@ -137,9 +165,12 @@ class FitContext:
         items = [partial.value]
         for example, sample in self.examples:
             pair_settings = replace(self.settings, shift=example.shift, gradient=derivative)
-            alignment = prepared_align(features, sample, pair_settings)
+            alignment = prepared_align(features, sample, pair_settings, self.segments)
             require(alignment.energy is not None, "数值更新改变了可达性")
             weight = example.weight / self.weight / (current.count + example.scan.count - 1)
+            # 证据较少的样本不能只凭残差更小就在模板更新中获得额外路径收益。
+            support = self._example_support(example, alignment)
+            weight *= support
             items.append(weight * alignment.energy)
             if partial.derivative is not None:
                 assert alignment.left_gradient is not None
@@ -147,6 +178,16 @@ class FitContext:
         if partial.derivative is not None:
             partial.derivative[~self.movable] = 0
         return Objective(fsum(items), partial.derivative)
+
+    def _example_support(self, example: Example, alignment) -> float:
+        """按该样本对齐路径上的标定支持比例缩放权重，范围 (0, 1]。"""
+        if alignment.evidence is None:
+            return 1.0
+        mass = alignment.evidence.visited_mass
+        total = float(mass.sum())
+        if total <= 0.0:
+            return 1.0
+        return float(np.dot(mass, alignment.evidence.calibration_support) / total) or 1.0
 
     def move(self, current: Transect, direction: np.ndarray, rate: float) -> Transect:
         next_features = np.clip(current.features - rate * direction, self.low, self.high)
@@ -156,13 +197,14 @@ class FitContext:
 
 def fit_template(anchor: Transect, examples: Iterable[Example], calibration: Calibration,
                  settings: Settings | None = None, options: FitOptions | None = None,
-                 start: Transect | None = None) -> FitResult:
+                 start: Transect | None = None,
+                 segments: CalibrationSegments | None = None) -> FitResult:
     samples = tuple(sorted(examples, key=lambda entry: entry.scan.station))
     require(1 <= len(samples) <= 512, "需要 1 至 512 个拟合样本")
     require(len({example.scan.station for example in samples}) == len(samples), "拟合样本编号重复")
     calibration.indices(anchor)
     learning = options or FitOptions()
-    context = FitContext(anchor, samples, calibration, settings or Settings(), learning)
+    context = FitContext(anchor, samples, calibration, settings or Settings(), learning, segments)
     profile = start or anchor
     require(profile.station == anchor.station and profile.channels == anchor.channels
             and np.array_equal(profile.metres, anchor.metres)

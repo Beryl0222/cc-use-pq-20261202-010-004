@@ -43,8 +43,12 @@ def result_bytes(band: Corridor, settings: Settings, channels: int, left_ch: int
     return coordinates + visits + gradients + summaries + path
 
 
-def _scratch(band: Corridor, opts: Settings, channels: int, left_ch: int, right_ch: int) -> int:
+def _scratch(band: Corridor, opts: Settings, channels: int, left_ch: int, right_ch: int,
+             correlated: bool = False) -> int:
     floats_per_cell = 14 + 9 * channels
+    # 相关口径逐格构造并分解 channels×channels 精度矩阵，预留对应工作空间。
+    if correlated:
+        floats_per_cell += 4 * channels * channels
     mapped = (band.left_count + band.right_count) * channels * 9
     work = band.widest * floats_per_cell * 8 + 3 * mapped
     if opts.gradient:
@@ -78,9 +82,10 @@ def _candidate_intervals(count: int) -> list[int]:
     return sorted(choices)
 
 
-def choose(band: Corridor, settings: Settings, channels: int, left_ch: int, right_ch: int) -> Plan:
+def choose(band: Corridor, settings: Settings, channels: int, left_ch: int, right_ch: int,
+           correlated: bool = False) -> Plan:
     residence = result_bytes(band, settings, channels, left_ch, right_ch)
-    overhead = _scratch(band, settings, channels, left_ch, right_ch) + residence
+    overhead = _scratch(band, settings, channels, left_ch, right_ch, correlated) + residence
     if not settings.needs_backward:
         if overhead <= settings.memory:
             return Plan("rolling", 0, 0, 0, residence, overhead, settings.memory, band.cells)

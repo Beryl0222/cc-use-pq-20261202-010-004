@@ -15,6 +15,7 @@ import numpy as np
 
 from .alignment import Alignment, align
 from .calibration import Calibration
+from .calibration_segments import CalibrationSegments
 from .contracts import InvalidInput, Settings, Transect, exact_keys, integer, require
 
 MAX_DOCUMENT = 32 * 1024**2
@@ -84,22 +85,29 @@ class Job:
     right: Transect
     calibration: Calibration
     settings: Settings
+    segments: CalibrationSegments | None = None
 
     @classmethod
     def from_json(cls, raw: object) -> Job:
-        data = exact_keys(raw, {"left", "right"}, {"calibration", "settings"})
+        data = exact_keys(raw, {"left", "right"},
+                          {"calibration", "settings", "segments"})
         left, right = Transect.from_json(data["left"]), Transect.from_json(data["right"])
         order = tuple(dict.fromkeys((*left.channels, *right.channels)))
         calibration = (Calibration.from_json(data["calibration"]) if "calibration" in data
                        else Calibration.identity(order))
-        return cls(left, right, calibration, Settings.from_json(data.get("settings", {})))
+        segments = (CalibrationSegments.from_json(data["segments"])
+                    if "segments" in data else None)
+        return cls(left, right, calibration, Settings.from_json(data.get("settings", {})), segments)
 
     def to_json(self) -> dict:
-        return {"left": self.left.to_json(), "right": self.right.to_json(),
-                "calibration": self.calibration.to_json(), "settings": asdict(self.settings)}
+        record = {"left": self.left.to_json(), "right": self.right.to_json(),
+                  "calibration": self.calibration.to_json(), "settings": asdict(self.settings)}
+        if self.segments is not None:
+            record["segments"] = self.segments.to_json()
+        return record
 
     def run(self) -> Alignment:
-        return align(self.left, self.right, self.calibration, self.settings)
+        return align(self.left, self.right, self.calibration, self.settings, self.segments)
 
 
 def _array(value: np.ndarray) -> np.ndarray:
@@ -120,7 +128,7 @@ def _arrays(result: Alignment) -> dict[str, np.ndarray]:
             values[key] = np.asarray(data)
     if result.evidence is not None:
         for key in ("visited_mass", "distance_mean", "distance_sd", "channel_support",
-                    "strongest_column", "right_mass"):
+                    "strongest_column", "right_mass", "calibration_support"):
             values[key] = getattr(result.evidence, key)
     return {key: _array(array) for key, array in values.items()}
 
@@ -164,7 +172,7 @@ def save(path: Path, job: Job, answer: Alignment) -> str:
 _EXPECTED = {
     "starts", "ends", "offsets", "posterior", "left_gradient", "right_gradient", "path",
     "visited_mass", "distance_mean", "distance_sd", "channel_support", "strongest_column",
-    "right_mass",
+    "right_mass", "calibration_support",
 }
 
 
@@ -232,7 +240,8 @@ def _check_geometry(artifact: Artifact) -> None:
             sizes.update(left_gradient=(n, channels_left), right_gradient=(m, channels_right))
         if options.needs_backward:
             sizes.update((key, (n,)) for key in ("visited_mass", "distance_mean", "distance_sd",
-                                                "channel_support", "strongest_column"))
+                                                "channel_support", "strongest_column",
+                                                "calibration_support"))
             sizes["right_mass"] = (m,)
         if options.viterbi:
             count = len(arrays.get("path", ()))

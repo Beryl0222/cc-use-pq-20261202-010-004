@@ -14,6 +14,8 @@ from .alignment import Alignment
 from .artifacts import Artifact, Job, encode, file_json, load, replay, save, write_json
 from .batch import Pair, align_batch
 from .calibration import Calibration, fit
+from .calibration_compare import calibration_report
+from .calibration_segments import CalibrationSegment, CalibrationSegments, fit_segments
 from .contracts import InvalidInput, Settings, Transect, exact_keys, integer, require
 from .corridor import corridor
 from .diagnostics import Direction, ablation, blockage, check_adjoint, conservation
@@ -22,6 +24,7 @@ from .events import Window, crossing_probability
 from .sensitivity import Adjustment, directional
 from .learning import Training, read_state, train, write_state
 from .synthetic import batch_document, fit_document, winter
+from .template import Example, FitOptions
 from .transport import Transport, transition
 
 
@@ -136,6 +139,54 @@ def _sensitivity(args: argparse.Namespace) -> int:
     return 0
 
 
+def _segments(args: argparse.Namespace) -> int:
+    payload = exact_keys(file_json(args.input), {"calibration", "segments"},
+                         {"precision", "min_support"})
+    calibration = Calibration.from_json(payload["calibration"])
+    bundle = tuple(CalibrationSegment.from_json(item) for item in payload["segments"])
+    fitted = fit_segments(bundle, calibration,
+                          precision=payload.get("precision", 1.0),
+                          min_support=payload.get("min_support", 0.6))
+    write_json(args.output, fitted.to_json())
+    summary = {
+        "instruments": list(fitted.instruments),
+        "pairs": [
+            {"pair": list(key),
+             "backed_cells": int(np.count_nonzero(model.backed())),
+             "total_cells": model.size * model.size}
+            for key, model in sorted(fitted.models.items())
+        ],
+        "output": str(args.output),
+    }
+    _report(summary)
+    return 0
+
+
+def _calibration_compare(args: argparse.Namespace) -> int:
+    job = Job.from_json(file_json(args.input))
+    revised_doc = file_json(args.revised)
+    if isinstance(revised_doc, dict) and "models" in revised_doc and "instruments" in revised_doc:
+        revised: Calibration | CalibrationSegments = CalibrationSegments.from_json(revised_doc)
+    else:
+        revised = Calibration.from_json(revised_doc)
+    template_examples = None
+    options = None
+    if args.training:
+        training = exact_keys(file_json(args.training), {"anchor", "samples"},
+                              {"options", "calibration", "settings"})
+        require(training["anchor"].get("station") == job.left.station,
+                "模板核对须以同一前期观测为锚")
+        template_examples = tuple(
+            Example(Transect.from_json(item["scan"]), item.get("weight", 1), item.get("shift", 0))
+            for item in training["samples"])
+        if "options" in training:
+            options = FitOptions.from_json(training["options"])
+    report = calibration_report(job.left, job.right, job.calibration, revised, job.settings,
+                                template_examples, options)
+    _report(report)
+    return 0
+
+
 def _recovered(file: Artifact) -> Alignment:
     shape = corridor(file.job.left, file.job.right, file.job.settings)
     return Alignment(file.summary["status"], shape, None, posterior=file.matrices.get("posterior"))
@@ -231,6 +282,16 @@ def _cli() -> argparse.ArgumentParser:
     sensitivity.add_argument("adjustment", type=Path)
     sensitivity.add_argument("--step", type=float, default=1e-5)
     sensitivity.set_defaults(run=_sensitivity)
+    segments = modes.add_parser("segments", help="由离线标定样段拟合同源相关结构")
+    segments.add_argument("input", type=Path)
+    segments.add_argument("output", type=Path)
+    segments.set_defaults(run=_segments)
+    compare = modes.add_parser("calibration-compare",
+                               help="核对新标定对路径、梯度和按支持权重模板拟合的影响")
+    compare.add_argument("input", type=Path)
+    compare.add_argument("revised", type=Path)
+    compare.add_argument("--training", type=Path)
+    compare.set_defaults(run=_calibration_compare)
     return parser
 
 

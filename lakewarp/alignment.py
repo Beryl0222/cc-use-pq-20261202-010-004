@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .calibration import Calibration, Prepared, prepare
+from .calibration_segments import CalibrationSegments
 from .contracts import Settings, Transect, require
 from .corridor import Corridor, corridor, row_sections
 from .cost import FeatureAdjoint, LocalCosts
@@ -107,12 +108,14 @@ def _reverse(result: Alignment, tape: ForwardTape, costs: LocalCosts, logz: floa
     result.evidence = moments.finish(logz)
 
 
-def prepared_align(left: Prepared, right: Prepared, settings: Settings) -> Alignment:
+def prepared_align(left: Prepared, right: Prepared, settings: Settings,
+                   segments: CalibrationSegments | None = None) -> Alignment:
     band = corridor(left.source, right.source, settings)
     if not band.contains_endpoints() or np.any(band.starts == band.ends):
         return Alignment("unreachable", band, None, reason="physical-corridor")
-    costs = LocalCosts(left, right, settings)
-    plan = choose(band, settings, costs.channels, len(left.source.channels), len(right.source.channels))
+    costs = LocalCosts(left, right, settings, segments)
+    plan = choose(band, settings, costs.channels, len(left.source.channels),
+                  len(right.source.channels), costs.model is not None)
     tape = ForwardTape(band, plan)
     directions = np.zeros(band.cells, dtype=np.uint8) if settings.viterbi else None
     previous = optimum = None
@@ -144,7 +147,9 @@ def prepared_align(left: Prepared, right: Prepared, settings: Settings) -> Align
 
 
 def align(left: Transect, right: Transect, calibration: Calibration | None = None,
-          settings: Settings | None = None) -> Alignment:
+          settings: Settings | None = None,
+          segments: CalibrationSegments | None = None) -> Alignment:
     require(isinstance(left, Transect) and isinstance(right, Transect), "须提供两次已校验的观测")
     calibration = calibration or Calibration.identity(tuple(dict.fromkeys((*left.channels, *right.channels))))
-    return prepared_align(prepare(left, calibration), prepare(right, calibration), settings or Settings())
+    return prepared_align(prepare(left, calibration), prepare(right, calibration),
+                          settings or Settings(), segments)

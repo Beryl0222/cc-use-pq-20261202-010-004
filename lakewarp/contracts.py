@@ -86,10 +86,12 @@ class Transect:
     metres: np.ndarray
     features: np.ndarray
     valid: np.ndarray
+    instrument: str = ""
 
     def __post_init__(self) -> None:
         station = name(self.station, "观测编号")
         channels = tuple_of_names(self.channels, "波段", 32)
+        instrument = name(self.instrument, "仪器编号") if self.instrument else ""
         metres = as_numeric(self.metres, "距离", 1)
         features = as_numeric(self.features, "特征", 2)
         valid = np.asarray(self.valid)
@@ -107,6 +109,7 @@ class Transect:
         clean[valid] = present
         object.__setattr__(self, "station", station)
         object.__setattr__(self, "channels", channels)
+        object.__setattr__(self, "instrument", instrument)
         object.__setattr__(self, "metres", immutable(metres))
         object.__setattr__(self, "features", immutable(clean))
         object.__setattr__(self, "valid", immutable(valid))
@@ -117,26 +120,32 @@ class Transect:
 
     @classmethod
     def from_json(cls, payload: object) -> Transect:
-        data = exact_keys(payload, {"station", "channels", "metres", "features"}, {"valid"})
+        data = exact_keys(payload, {"station", "channels", "metres", "features"},
+                          {"valid", "instrument"})
         entries = data["features"]
         require(isinstance(entries, list) and bool(entries), "features 须为非空列表")
+        instrument = data.get("instrument", "")
         if "valid" in data:
-            return cls(data["station"], data["channels"], data["metres"], entries, data["valid"])
+            return cls(data["station"], data["channels"], data["metres"], entries, data["valid"],
+                       instrument)
         for row in entries:
             require(isinstance(row, list) and bool(row), "特征行须为非空列表")
         valid = [[v is not None for v in row] for row in entries]
         clean = [[0.0 if v is None else v for v in row] for row in entries]
-        return cls(data["station"], data["channels"], data["metres"], clean, valid)
+        return cls(data["station"], data["channels"], data["metres"], clean, valid, instrument)
 
     def to_json(self) -> dict:
         data = self.features.astype(object)
         data[~self.valid] = None
-        return {
+        result = {
             "station": self.station,
             "channels": list(self.channels),
             "metres": self.metres.tolist(),
             "features": data.tolist(),
         }
+        if self.instrument:
+            result["instrument"] = self.instrument
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +164,8 @@ class Settings:
     gradient: bool = False
     viterbi: bool = False
     strategy: str = "auto"
+    precision: float = 1.0
+    min_support: float = 0.6
 
     def __post_init__(self) -> None:
         bounds = {
@@ -162,6 +173,7 @@ class Settings:
             "min_weight": (1e-6, 1.0), "robust_scale": (1e-4, 1e3),
             "missing_cost": (0, 1e4), "position_cost": (0, 1e4),
             "step_left": (0, 1e4), "step_right": (0, 1e4),
+            "precision": (1e-6, 1e6), "min_support": (1e-6, 1.0),
         }
         for field, (low, high) in bounds.items():
             object.__setattr__(self, field, real(getattr(self, field), field, low, high))

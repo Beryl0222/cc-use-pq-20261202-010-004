@@ -22,6 +22,7 @@ class Evidence:
     step_counts: dict[str, float]
     expected_energy: float
     entropy: float
+    calibration_support: np.ndarray
 
 
 class Moments:
@@ -32,6 +33,7 @@ class Moments:
         self.mean = np.full(band.left_count, np.nan)
         self.sd = np.full(band.left_count, np.nan)
         self.coverage = np.zeros(band.left_count)
+        self.support = np.zeros(band.left_count)
         self.mode = np.full(band.left_count, -1, dtype=np.int64)
         self.right = np.zeros(band.right_count)
         self.energy = 0.0
@@ -54,6 +56,7 @@ class Moments:
         self.mean[i] = origin + center
         self.sd[i] = np.sqrt(sigma)
         self.coverage[i] = np.dot(probabilities, cell.coverage) / total
+        self.support[i] = np.dot(probabilities, cell.support) / total
         self.mode[i] = at.start + int(np.argmax(probabilities))
         self.energy += float(np.dot(probabilities[matched], cell.values[matched]))
 
@@ -78,4 +81,4 @@ class Moments:
         entropy = max(0.0, logz + energy / cfg.temperature)
         steps = dict(zip(("diagonal", "left", "right"), map(float, self.steps)))
         return Evidence(self.mass, self.mean, self.sd, self.coverage, self.mode, self.right, steps,
-                        float(energy), entropy)
+                        float(energy), entropy, self.support)

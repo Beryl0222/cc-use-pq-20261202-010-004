@@ -41,8 +41,10 @@ def winter(seed: int = 85, count: int = 42) -> LakeSeason:
     anchor_values = _observed(base, edge, rng)
     anchor_mask = np.ones(anchor_values.shape, dtype=bool)
     anchor_mask[size//5:size//4, 1] = False
-    anchor = Transect("初期", names, base, anchor_values, anchor_mask)
+    anchor = Transect("初期", names, base, anchor_values, anchor_mask, "主机")
     observations = []
+    # 前两期由同一仪器复测，可能共享校正误差；第三期来自另一台仪器。
+    instruments = ("主机", "主机", "备机")
     for index, (shift, offset, order) in enumerate((
         (9.0, 18.0, (2, 0, 1)), (12.0, 10.0, (0, 2)), (-8.0, 24.0, (1, 2, 0)),
     ), 1):
@@ -51,7 +53,8 @@ def winter(seed: int = 85, count: int = 42) -> LakeSeason:
         mask = np.ones(values.shape, dtype=bool)
         if len(order) == 3:
             mask[size//3:size//3 + 2, index % len(order)] = False
-        scan = Transect(f"复测{index}", tuple(names[j] for j in order), locations, values, mask)
+        scan = Transect(f"复测{index}", tuple(names[j] for j in order), locations, values, mask,
+                        instruments[index - 1])
         observations.append(Example(scan, 1.0 + index / 10, shift))
     calibration = fit([anchor, *(row.scan for row in observations)], names)
     first = observations[0].scan

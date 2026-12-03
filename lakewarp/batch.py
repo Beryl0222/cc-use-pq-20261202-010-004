@@ -9,6 +9,7 @@ import numpy as np
 
 from .alignment import Alignment, align
 from .calibration import Calibration
+from .calibration_segments import CalibrationSegments
 from .contracts import Settings, Transect, WorkspaceLimit, integer, name, require
 from .corridor import corridor
 from .workspace import choose
@@ -59,7 +60,8 @@ class BatchPlan:
         }
 
 
-def _fit(pair: Pair, calibration: Calibration, remaining: int) -> Permit:
+def _fit(pair: Pair, calibration: Calibration, remaining: int,
+         segments: CalibrationSegments | None = None) -> Permit:
     band = corridor(pair.left, pair.right, pair.settings)
     if not band.contains_endpoints() or np.any(band.starts == band.ends):
         required = 8 * (3 * band.left_count + 1)
@@ -69,12 +71,16 @@ def _fit(pair: Pair, calibration: Calibration, remaining: int) -> Permit:
     if remaining < 1024:
         raise WorkspaceLimit(f"观测对 {pair.key} 只剩 {remaining} 字节")
     scoped = replace(pair.settings, memory=min(remaining, pair.settings.memory))
+    correlated = False
+    if segments is not None:
+        correlated = segments.model_for(pair.left.instrument, pair.right.instrument) is not None
     token = choose(band, scoped, len(calibration.channels),
-                   len(pair.left.channels), len(pair.right.channels))
+                   len(pair.left.channels), len(pair.right.channels), correlated)
     return Permit(pair.key, token.peak_bytes, token.resident_bytes, scoped)
 
 
-def plan_batch(pairs: tuple[Pair, ...], calibration: Calibration, budget: int, workers: int) -> BatchPlan:
+def plan_batch(pairs: tuple[Pair, ...], calibration: Calibration, budget: int, workers: int,
+               segments: CalibrationSegments | None = None) -> BatchPlan:
     budget = integer(budget, "批预算", 1024, 2**40)
     workers = integer(workers, "并行份数", 1, 32)
     require(1 <= len(pairs) <= 1024, "一次批处理须有 1 至 1024 对")
@@ -91,7 +97,7 @@ def plan_batch(pairs: tuple[Pair, ...], calibration: Calibration, budget: int, w
             calibration.indices(pair.left)
             calibration.indices(pair.right)
             try:
-                permit = _fit(pair, calibration, budget - before - active)
+                permit = _fit(pair, calibration, budget - before - active, segments)
             except WorkspaceLimit as exc:
                 if cursor == first:
                     raise WorkspaceLimit(f"观测对 {pair.key} 无法按批预算排入: {exc}") from exc
@@ -105,14 +111,15 @@ def plan_batch(pairs: tuple[Pair, ...], calibration: Calibration, budget: int, w
 
 
 def align_batch(pairs: Iterable[Pair], calibration: Calibration, *, budget: int,
-                workers: int = 1) -> tuple[BatchPlan, dict[str, Alignment]]:
+                workers: int = 1,
+                segments: CalibrationSegments | None = None) -> tuple[BatchPlan, dict[str, Alignment]]:
     ordered = tuple(pairs)
-    plan = plan_batch(ordered, calibration, budget, workers)
+    plan = plan_batch(ordered, calibration, budget, workers, segments)
     answers: dict[str, Alignment] = {}
 
     def obtain(index: int) -> Alignment:
         pair = ordered[index]
-        return align(pair.left, pair.right, calibration, plan.permits[index].settings)
+        return align(pair.left, pair.right, calibration, plan.permits[index].settings, segments)
 
     if workers == 1:
         for index, pair in enumerate(ordered):

@@ -7,6 +7,7 @@ from math import exp, isfinite
 import numpy as np
 
 from .calibration import Calibration, prepare
+from .calibration_segments import CalibrationSegments
 from .contracts import Settings, Transect, exact_keys, integer, name, real, require
 from .corridor import Corridor, Span, corridor
 from .cost import LocalCosts
@@ -95,7 +96,8 @@ def _one(window: Window, costs: LocalCosts, band: Corridor) -> dict:
 
 
 def crossing_probability(left: Transect, right: Transect, calibration: Calibration,
-                         settings: Settings, windows: tuple[Window, ...]) -> list[dict]:
+                         settings: Settings, windows: tuple[Window, ...],
+                         segments: CalibrationSegments | None = None) -> list[dict]:
     from dataclasses import replace
 
     require(1 <= len(windows) <= 48 and len({row.label for row in windows}) == len(windows),
@@ -107,6 +109,6 @@ def crossing_probability(left: Transect, right: Transect, calibration: Calibrati
     extra = band.widest * 24
     require(cfg.memory >= 1024 + extra, "穿越概率状态超出预算")
     choose(band, replace(cfg, memory=cfg.memory-extra), len(calibration.channels),
-           len(left.channels), len(right.channels))
-    costs = LocalCosts(prepare(left, calibration), prepare(right, calibration), cfg)
+           len(left.channels), len(right.channels), segments is not None)
+    costs = LocalCosts(prepare(left, calibration), prepare(right, calibration), cfg, segments)
     return [_one(window, costs, band) for window in windows]

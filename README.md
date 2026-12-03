@@ -27,6 +27,22 @@ python -m lakewarp train ./example/training.json ./example/fitted.json --resume 
 
 `gradient` 返回自由能对两侧原特征坐标的梯度。掩码和允许候选集合在求导时固定。标定尺度参与链式求导，失效波段的梯度为零。 `Transport.adjoint` 的作用域为固定路径概率时由投影输出回传给后期信号，它不回传路径概率随特征变化的导数。模板拟合对可达样本的自由能按样本权重与长度合并，在固定坐标和原缺测掩码下优化特征值。
 
+## 同源校正误差与离线标定段
+
+同一仪器采得的反射、偏振和纹理可能共享一部分校正误差，两列的波动会同时出现，不能当成两份独立证据。观测可通过 `Transect(..., instrument=...)` 标注所用仪器（JSON 中为可选字段 `instrument`）。离线标定样段 `CalibrationSegment` 收集同一仪器下可逐样点配对的重复采样，`fit_segments` 据此估计：
+
+- 同仪器配对的同源协方差，只在有实际共现样段、且达到 `Settings.min_support` 支持下限的波段对上保留；
+- 不同仪器（以及没有自有标定段的仪器）的纯独立模型，相关支持计数为零，表示“未知相关”，而不是被填成零相关的可靠证据。
+
+提供 `CalibrationSegments` 时，每个匹配格的发射代价在两侧共同有效波段上按精度矩阵衡量残差，保留同源误差带来的相关性；只有一方出现的波段不参与该格匹配，也不会通过相关估计间接进入。近共线的有效列用对称特征分解截断近零方向，保证精度矩阵稳定。`Settings.precision` 给出测量精度标量。证据较少的候选不会只凭残差更小在路径中获益，模板拟合还按路径上的标定支持比例缩放样本权重；仅由单一仪器独占、缺乏跨仪器或共现支持的低可靠范围会被冻结，更新共享模板后不会被当成已确认的冰缘结构。
+
+不提供标定段时，`align`、`fit_template` 等接口与历史逐波段伪 Huber 口径完全一致，普通 `Calibration` 接口保持不变。新标定对同一对样带的影响可用 `calibration_report` 或命令行 `segments`、`calibration-compare` 核对，分别给出路径、特征梯度和按支持权重的模板拟合变化：
+
+```sh
+python -m lakewarp segments ./segments-in.json ./segments.json
+python -m lakewarp calibration-compare ./example/pair.json ./segments.json --training ./example/training.json
+```
+
 ## 内存及制品
 
 默认优先用完整前向表，预算不足时保存若干压缩行并按块从后向前重算。只求能量可用滚动行。预算估算覆盖主要 NumPy 工作数组、检查点与结果，输入已持有内存、Python 运行时和制品写入不计入预算。批处理还为前序波次返回的结果预留空间。所有批制品写好后才更新 `batch-result.json`，旧结果文件可继续通过原清单核查。
